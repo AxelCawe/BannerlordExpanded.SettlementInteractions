@@ -55,18 +55,19 @@ namespace BannerlordExpanded.SettlementInteractions.Inns.Behaviors
 
         void OnSettlementEnter(MobileParty party, Settlement settlement, Hero hero)
         {
-            if (party != MobileParty.MainParty)
+            if (party != MobileParty.MainParty || settlement == null || !settlement.IsVillage)
                 return;
-            if (settlement.IsVillage)
-            {
-                //Location inn = settlement.LocationComplex.GetLocationWithId("village_inn");
-                SetupInn();
 
-            }
+            if (settlement.IsUnderRaid || settlement.Party?.MapEvent != null)
+                return;
+
+            SetupInn(settlement);
         }
 
         private void OnSettlementLeft(MobileParty party, Settlement settlement)
         {
+            if (party != MobileParty.MainParty)
+                return;
 
             CleanUpInn();
         }
@@ -82,7 +83,9 @@ namespace BannerlordExpanded.SettlementInteractions.Inns.Behaviors
         {
             campaignGameStarter.AddGameMenuOption("village", "village_inn", "{=BESI_Inn_GameMenu_GoToInn}Go to the village inn", new GameMenuOption.OnConditionDelegate(CanGoInnOnCondition), delegate
             {
-                OnInnEntered.Invoke(Hero.MainHero.CurrentSettlement.Village);
+                Village? village = Hero.MainHero.CurrentSettlement?.Village;
+                if (village != null)
+                    OnInnEntered?.Invoke(village);
                 GameMenu.SwitchToMenu("village_inn");
                 IsInInn = true;
                 //GlobalSettings<MCMSettings>.Instance.IsInInn = true;
@@ -91,7 +94,9 @@ namespace BannerlordExpanded.SettlementInteractions.Inns.Behaviors
             campaignGameStarter.AddGameMenuOption("village_inn", "village_inn_visit", "{=BESI_Inn_GameMenu_VisitTheInn}Visit the inn", new GameMenuOption.OnConditionDelegate(VisitInnOnCondition), new GameMenuOption.OnConsequenceDelegate(VisitInnOnConsequence), false, 0, false);
             campaignGameStarter.AddGameMenuOption("village_inn", "village_inn_back", "{=BESI_Inn_GameMenu_Back}Back to village", new GameMenuOption.OnConditionDelegate(BackOnCondition), delegate
             {
-                OnInnLeft.Invoke(Hero.MainHero.CurrentSettlement.Village);
+                Village? village = Hero.MainHero.CurrentSettlement?.Village;
+                if (village != null)
+                    OnInnLeft?.Invoke(village);
                 GameMenu.SwitchToMenu("village");
                 //GlobalSettings<MCMSettings>.Instance.IsInInn = false;
                 IsInInn = false;
@@ -132,9 +137,12 @@ namespace BannerlordExpanded.SettlementInteractions.Inns.Behaviors
         {
             //Campaign.Current.GameMenuManager.MenuLocations.Clear();
             //Campaign.Current.GameMenuManager.MenuLocations.Add(LocationComplex.Current.GetLocationWithId("village_inn"));
-            Settlement settlement = Settlement.CurrentSettlement ?? MobileParty.MainParty.CurrentSettlement;
-            string backgroundMeshName = Settlement.CurrentSettlement.Culture.StringId + "_tavern";
-            args.MenuContext.SetBackgroundMeshName(backgroundMeshName);
+            Settlement? settlement = Settlement.CurrentSettlement ?? MobileParty.MainParty.CurrentSettlement;
+            if (settlement?.Culture != null)
+            {
+                string backgroundMeshName = settlement.Culture.StringId + "_tavern";
+                args.MenuContext.SetBackgroundMeshName(backgroundMeshName);
+            }
             //_inn.SetOwnerComplex(settlement.LocationComplex);
 
             args.MenuTitle = new TextObject("{=BESI_Inn_GameMenu_Inn}Inn", null);
@@ -148,15 +156,20 @@ namespace BannerlordExpanded.SettlementInteractions.Inns.Behaviors
 
         private void VisitInnOnConsequence(MenuCallbackArgs args)
         {
-            if (_inn == null && Campaign.Current.CurrentMenuContext.GameMenu.StringId == "village_inn")
-                SetupInn();
+            Settlement? settlement = Settlement.CurrentSettlement ?? MobileParty.MainParty.CurrentSettlement;
+            if (settlement != null && (_inn == null || settlement.LocationComplex?.GetLocationWithId("village_inn") == null) && Campaign.Current.CurrentMenuContext?.GameMenu?.StringId == "village_inn")
+                SetupInn(settlement);
             OpenMissionWithSettingPreviousLocation("village_center", "village_inn");
         }
 
         private static void OpenMissionWithSettingPreviousLocation(string previousLocationId, string missionLocationId)
         {
-            Campaign.Current.GameMenuManager.NextLocation = LocationComplex.Current.GetLocationWithId(missionLocationId);
-            Campaign.Current.GameMenuManager.PreviousLocation = LocationComplex.Current.GetLocationWithId(previousLocationId);
+            LocationComplex? locationComplex = LocationComplex.Current ?? (Settlement.CurrentSettlement ?? MobileParty.MainParty.CurrentSettlement)?.LocationComplex;
+            if (locationComplex == null || PlayerEncounter.LocationEncounter == null)
+                return;
+
+            Campaign.Current.GameMenuManager.NextLocation = locationComplex.GetLocationWithId(missionLocationId);
+            Campaign.Current.GameMenuManager.PreviousLocation = locationComplex.GetLocationWithId(previousLocationId);
             PlayerEncounter.LocationEncounter.CreateAndOpenMissionController(Campaign.Current.GameMenuManager.NextLocation, null, null, null);
             Campaign.Current.GameMenuManager.NextLocation = null;
             Campaign.Current.GameMenuManager.PreviousLocation = null;
@@ -169,8 +182,16 @@ namespace BannerlordExpanded.SettlementInteractions.Inns.Behaviors
         }
 
 
-        private void SetupInn()
+        private void SetupInn(Settlement settlement)
         {
+            LocationComplex? locationComplex = settlement?.LocationComplex;
+            if (settlement == null || locationComplex == null)
+                return;
+
+            FieldInfo? field = locationComplex.GetType().GetField("_locations", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (field?.GetValue(locationComplex) is not Dictionary<string, Location> dictionary)
+                return;
+
             if (_inn == null)
             {
                 _inn = new Location("village_inn", new TextObject("{=BESI_Inn_GameMenu_Inn}Inn", null), new TextObject("{=BESI_Inn_GameMenu_Inn}Inn", null), 30, true, false, "CanAlways", "CanAlways", "CanAlways", "CanAlways", new string[]
@@ -182,15 +203,12 @@ namespace BannerlordExpanded.SettlementInteractions.Inns.Behaviors
                 }, null);
             }
 
-            Settlement settlement = Settlement.CurrentSettlement;
-            FieldInfo field = LocationComplex.Current.GetType().GetField("_locations", BindingFlags.Instance | BindingFlags.NonPublic);
-            Dictionary<string, Location> dictionary = (Dictionary<string, Location>)field.GetValue(LocationComplex.Current);
             if (dictionary.ContainsKey("village_inn"))
             {
                 dictionary.Remove("village_inn");
             }
-            //_inn.RemoveAllCharacters();
-            _inn.SetOwnerComplex(settlement.LocationComplex);
+            _inn.RemoveAllCharacters();
+            _inn.SetOwnerComplex(locationComplex);
             string scenes;
             switch (settlement.Culture.StringId)
             {
@@ -229,16 +247,13 @@ namespace BannerlordExpanded.SettlementInteractions.Inns.Behaviors
             }
 
             dictionary.Add("village_inn", _inn);
-            if (field != null)
-            {
-                field.SetValue(LocationComplex.Current, dictionary);
-            }
+            field.SetValue(locationComplex, dictionary);
 
         }
 
         private void CleanUpInn()
         {
-            if (_isInnInitialized)
+            if (_isInnInitialized && _inn != null)
             {
                 _inn.RemoveAllCharacters();
                 _inn.SetOwnerComplex(null);
